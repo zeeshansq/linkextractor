@@ -213,6 +213,7 @@ class VideoDownloader:
 
             if self.node_path:
                 ydl_opts["js_runtimes"] = {"node": {"path": self.node_path}}
+                ydl_opts["remote_components"] = ["ejs:github"]
 
             if self.ffmpeg_path:
                 ydl_opts["ffmpeg_location"] = self.ffmpeg_path

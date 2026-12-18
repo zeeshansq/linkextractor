@@ -1,3 +1,4 @@
 {
-    "python.defaultInterpreterPath": "C:\\venv\\envTemp\\Scripts\\python.exe"
+    "python.defaultInterpreterPath": "C:\\venv\\envTemp\\Scripts\\python.exe",
+    "python-envs.defaultEnvManager": "ms-python.python:system"
 }
