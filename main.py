@@ -483,6 +483,9 @@ async def scan_downloads_folder():
         if downloads_dir.exists():
             for p in downloads_dir.glob("**/*"):
                 if p.is_file() and p.suffix.lower() in video_exts and p.stat().st_size > 10000:
+                    # Skip yt-dlp intermediate unmerged stream/temp files (e.g., .f136.mp4, .f140.m4a, .temp.mp4)
+                    if re.search(r"\.f\d+(?:-\d+)?\.|\.temp\.", p.name, re.IGNORECASE):
+                        continue
                     stat = p.stat()
                     rel_parts = p.relative_to(downloads_dir).parts
                     c_name = rel_parts[0] if len(rel_parts) > 1 else "Downloads"

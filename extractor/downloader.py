@@ -1,7 +1,9 @@
 import os
 import re
+import glob
 import shutil
 import asyncio
+import subprocess
 from pathlib import Path
 from typing import Dict, Any, Optional, Callable
 import yt_dlp
@@ -72,6 +74,46 @@ class VideoDownloader:
             }
         return {"exists": False, "file_path": str(target_path), "file_name": target_path.name, "file_size": 0}
 
+    def _cleanup_temp_files(self, target_path: Path) -> None:
+        """Removes residual yt-dlp intermediate streams (.f136.mp4, .f140.m4a), .part, .ytdl, and thumbnail files."""
+        escaped_stem = glob.escape(target_path.stem)
+        patterns = [
+            f"{escaped_stem}.f*",
+            f"{escaped_stem}.temp.*",
+            f"{escaped_stem}.part*",
+            f"{escaped_stem}.ytdl",
+            f"{escaped_stem}.old",
+            f"{escaped_stem}.webp",
+            f"{escaped_stem}.jpg",
+            f"{escaped_stem}.png",
+        ]
+        for pattern in patterns:
+            for tf in target_path.parent.glob(pattern):
+                if tf == target_path:
+                    continue
+                try:
+                    if tf.is_file():
+                        tf.unlink()
+                except Exception:
+                    pass
+
+    def _has_audio_stream(self, file_path: Path) -> bool:
+        """Verifies via ffmpeg that the merged MP4 contains an audio stream."""
+        if not self.ffmpeg_path or not file_path.exists():
+            return True
+        try:
+            res = subprocess.run(
+                [self.ffmpeg_path, "-i", str(file_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=10,
+            )
+            return "Audio:" in (res.stderr or "")
+        except Exception:
+            return True
+
     async def download_video(
         self,
         youtube_url: str,
@@ -102,14 +144,8 @@ class VideoDownloader:
                 except Exception:
                     pass
 
-        # Clean up any residual temp/part files before launching yt-dlp
-        for temp_ext in [".temp.mp4", ".part", ".ytdl", ".old"]:
-            try:
-                tf = target_path.with_suffix(temp_ext)
-                if tf.exists():
-                    tf.unlink()
-            except Exception:
-                pass
+        # Clean up any residual temp/intermediate files before launching yt-dlp
+        self._cleanup_temp_files(target_path)
 
         # Choose format specification with automatic quality fallback (prioritize universal H.264/AAC MP4 for maximum Windows thumbnail preview compatibility)
         if quality == "best" or quality == "1080p":
@@ -171,9 +207,10 @@ class VideoDownloader:
         # Priority client list with full fallback chain:
         client_configs = [
             [],  # 1. Standard yt-dlp client (Full 720p/1080p HD)
-            ["android_vr", "web_creator"], # 2. VR/Creator clients
-            ["mweb", "android_vr"], # 3. Mobile web
-            ["android"] # 4. Reliable Android fallback
+            [],  # 2. Retry standard client once on transient 403/network glitch
+            ["android_vr", "web_creator"], # 3. VR/Creator clients
+            ["mweb", "android_vr"], # 4. Mobile web
+            ["android"] # 5. Reliable Android fallback
         ]
 
         last_ex = None
@@ -223,6 +260,9 @@ class VideoDownloader:
                 await loop.run_in_executor(None, lambda: yt_dlp.YoutubeDL(ydl_opts).download([youtube_url]))
 
                 if target_path.exists() and target_path.stat().st_size > 0:
+                    if quality != "audio" and not self._has_audio_stream(target_path):
+                        raise RuntimeError("Downloaded video is missing an audio stream after merge")
+                    self._cleanup_temp_files(target_path)
                     if progress_callback:
                         progress_callback({
                             "type": "complete",
@@ -240,7 +280,13 @@ class VideoDownloader:
                     }
             except Exception as ex:
                 last_ex = ex
-                print(f"[Downloader Retry] Client {client_list} hit: {ex}. Trying next client...")
+                print(f"[Downloader Retry] Client {client_list} hit: {ex}. Cleaning temp files and trying next client...")
+                self._cleanup_temp_files(target_path)
+                if target_path.exists():
+                    try:
+                        target_path.unlink()
+                    except Exception:
+                        pass
                 await asyncio.sleep(1)
 
         print(f"[Downloader Error] {youtube_url}: {last_ex}")
